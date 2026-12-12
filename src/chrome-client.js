@@ -127,6 +127,7 @@ const annotationSwitch = /** @type {HTMLButtonElement} */ (document.getElementBy
 const moreWrap = /** @type {HTMLDivElement} */ (document.getElementById("moreWrap"));
 const moreButton = /** @type {HTMLButtonElement} */ (document.getElementById("moreButton"));
 const moreMenu = /** @type {HTMLDivElement} */ (document.getElementById("moreMenu"));
+const quoteRepliesSwitch = /** @type {HTMLButtonElement} */ (document.getElementById("quoteReplies"));
 const reloadArtifactButton = /** @type {HTMLButtonElement} */ (document.getElementById("reloadArtifact"));
 const copySnapshotButton = /** @type {HTMLButtonElement} */ (document.getElementById("copySnapshot"));
 const exportArtifactButton = /** @type {HTMLButtonElement} */ (document.getElementById("exportArtifact"));
@@ -990,6 +991,69 @@ function refreshUnseenReceipts() {
   for (const note of chatLog.querySelectorAll(".receipt-note")) note.textContent = receiptNoteText();
 }
 
+// Reply quotes. A reply marks the notes it answers Done with its own time (docs/delivery-acks.md), so
+// the notes a reply quotes are the ones whose `done_at` is the reply's `at`. Nothing else is stored,
+// and the agent does nothing for it. A reply that arrives live has no match until the `chat-sync`
+// that follows it brings the stamps.
+const REPLY_QUOTE_LIMIT = 3;
+const REPLY_QUOTE_TEXT_MAX = 160;
+let answeredNotes = { chat: null, byTime: new Map() };
+
+function notesAnsweredAt(at) {
+  if (answeredNotes.chat !== displayedChat) {
+    const byTime = new Map();
+    for (const entry of displayedChat) {
+      if (entry?.role !== "user" || !entry.done_at) continue;
+      const time = String(entry.done_at);
+      byTime.set(time, [...(byTime.get(time) || []), entry]);
+    }
+    answeredNotes = { chat: displayedChat, byTime };
+  }
+  return answeredNotes.byTime.get(String(at || "")) || [];
+}
+
+function replyQuotesHtml(entry) {
+  const notes = notesAnsweredAt(entry.at);
+  if (!notes.length) return "";
+  const rest = notes.length - REPLY_QUOTE_LIMIT;
+  return (
+    '<div class="reply-quotes">' +
+    notes.slice(0, REPLY_QUOTE_LIMIT).map(replyQuoteHtml).join("") +
+    (rest > 0
+      ? '<span class="reply-quote-more">' + rest + (rest === 1 ? " more note" : " more notes") + "</span>"
+      : "") +
+    "</div>"
+  );
+}
+
+function replyQuoteHtml(note) {
+  const label = String(note.anchor?.label || "");
+  const text = boundAnchorText(
+    note.text || attachmentOnlyText(note) || note.anchor?.excerpt || "Note",
+    REPLY_QUOTE_TEXT_MAX,
+  );
+  return (
+    '<button class="reply-quote" type="button" title="Show this note" data-prompt-id="' +
+    escapeHtml(promptIdentity(note)) +
+    '"><span class="visually-hidden">In reply to your note: </span>' +
+    (label ? '<span class="anchor-kind">' + escapeHtml(label) + "</span>" : "") +
+    '<span class="reply-quote-text">' +
+    escapeHtml(text) +
+    "</span></button>"
+  );
+}
+
+function showQuotedNote(promptId) {
+  const bubbles = /** @type {HTMLElement[]} */ ([...chatLog.children]);
+  const note = promptId && bubbles.find((bubble) => bubble.dataset.promptId === promptId);
+  if (!note) return;
+  for (const bubble of bubbles) bubble.classList.remove("is-quoted");
+  // Reading a layout property restarts the highlight when the same quote is clicked again.
+  void note.offsetWidth;
+  note.classList.add("is-quoted");
+  note.scrollIntoView({ block: "center", inline: "nearest" });
+}
+
 function addChat(entry, shouldScroll = true) {
   if (!entry || typeof entry !== "object") return;
   const role = entry.role === "agent" ? "agent" : "user";
@@ -998,7 +1062,8 @@ function addChat(entry, shouldScroll = true) {
 
   const el = document.createElement("div");
   el.className = "bubble " + role;
-  el.innerHTML = chatBubbleHtml({ ...entry, role, text });
+  el.innerHTML = (role === "agent" ? replyQuotesHtml(entry) : "") + chatBubbleHtml({ ...entry, role, text });
+  if (role === "user") el.dataset.promptId = promptIdentity(entry);
   chatLog.appendChild(el);
   if (shouldScroll) scrollElementIntoView(el);
   return el;
@@ -4567,6 +4632,44 @@ moreButton.onclick = () => {
   closeRevisionsDrawer();
   toggleMenu(moreButton, moreMenu);
 };
+// ---- Settings ----
+// Display preferences in the More menu. Each belongs to the viewer rather than to one review, so it
+// is kept in localStorage under one key for every session, and only a choice that differs from the
+// default is stored. The quotes are always rendered and hidden by CSS, so a change never rebuilds
+// the conversation.
+const quoteRepliesStorageKey = "lavish-axi:quote-replies";
+let quoteReplies = readQuoteReplies();
+
+function readQuoteReplies() {
+  try {
+    return localStorage.getItem(quoteRepliesStorageKey) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function applyQuoteReplies() {
+  document.body.classList.toggle("reply-quotes-off", !quoteReplies);
+  quoteRepliesSwitch.setAttribute("aria-checked", String(quoteReplies));
+}
+
+quoteRepliesSwitch.onclick = () => {
+  quoteReplies = !quoteReplies;
+  try {
+    if (quoteReplies) localStorage.removeItem(quoteRepliesStorageKey);
+    else localStorage.setItem(quoteRepliesStorageKey, "0");
+  } catch {
+    // Storage refused only means the preference does not survive a reload.
+  }
+  applyQuoteReplies();
+};
+applyQuoteReplies();
+
+chatLog.addEventListener("click", (event) => {
+  const target = /** @type {Element | null} */ (event.target);
+  const quote = /** @type {HTMLElement | null} */ (target?.closest?.(".reply-quote") || null);
+  if (quote) showQuotedNote(quote.dataset.promptId);
+});
 warningsButton.onclick = toggleWarningsDrawer;
 revisionsButton.onclick = () => {
   closeWarningsDrawer();

@@ -87,6 +87,11 @@ readers say the word, not the glyph. Before 👀 lights, the row carries the hon
 presence stream. The session-wide "Working..." bubble and
 presence banner are unchanged; the receipt is the per-request view of the same facts.
 
+An agent reply quotes the notes it answered. `addAgentReply` gives the reply's `at` and those notes'
+`done_at` the same value, and the chrome matches the two, so the quote needs no stored link, no id in
+the poll output, and nothing from the agent. Keep those two times equal. The quotes are always in the
+markup and the viewer's setting hides them with CSS, so changing it never rebuilds a bubble.
+
 A presence change rewrites only the undelivered line, the one part of the row that depends on it.
 The rest of the bubble is left alone, so a thumbnail already replaced by "Image expired" stays so.
 
