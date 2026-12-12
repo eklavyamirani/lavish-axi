@@ -931,18 +931,27 @@ async function copyText(text) {
 // One transcript entry, as the server serialized it (src/chat-messages.js). An agent entry's
 // `html` is the server's rendering of the agent's text and is the only html ever set here; a
 // user entry is always escaped text, with its anchor line and thumbnails when it carries them. In
-// the panel, a comment names its element and links to its thread; inside the thread (`inThread`)
-// both would repeat what the popover already shows.
+// the panel, a comment names its element and links to its thread, and an answer in one is only a
+// preview; inside the thread (`inThread`) the popover already shows where it is, and the answer is whole.
 function chatBubbleHtml(entry, inThread = false) {
   const threadLink = entry.comment_thread && !inThread ? threadLinkHtml(entry.comment_thread) : "";
   if (entry.role === "agent") {
+    const html = typeof entry.html === "string" ? entry.html : "";
+    if (threadLink) {
+      return (
+        "<small>Agent \u00b7 Reply</small>" +
+        anchorHtml(threadAnchor(entry.comment_thread)) +
+        '<div class="thread-preview">' +
+        (html ? previewHtml(html) : escapeHtml(entry.text)) +
+        "</div>" +
+        threadLink
+      );
+    }
     return (
-      (threadLink ? "<small>Agent \u00b7 Reply</small>" : "<small>Agent</small>") +
-      (threadLink ? anchorHtml(threadAnchor(entry.comment_thread)) : "") +
-      (typeof entry.html === "string" && entry.html
-        ? '<div class="chat-md">' + entry.html + "</div>"
-        : '<div class="bubble-text">' + escapeHtml(entry.text) + "</div>") +
-      threadLink
+      "<small>Agent</small>" +
+      (html
+        ? '<div class="chat-md">' + html + "</div>"
+        : '<div class="bubble-text">' + escapeHtml(entry.text) + "</div>")
     );
   }
   return (
@@ -953,6 +962,16 @@ function chatBubbleHtml(entry, inThread = false) {
     threadLink +
     receiptHtml(entry)
   );
+}
+
+// The server's rendering of a reply as one run of text, which CSS cuts to two lines. Its text is
+// already escaped, so dropping the tags leaves no markup behind.
+function previewHtml(html) {
+  return html
+    .replace(/<\/?(?:strong|em|code|a)\b[^>]*>/g, "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function threadLinkHtml(thread) {

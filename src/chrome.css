@@ -1332,6 +1332,13 @@ body.thread-dragging .thread-head {
   display: block;
   margin-top: 6px;
 }
+.thread-preview {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
 .thread-link:hover,
 .thread-retry:hover {
   color: var(--accent-hover);

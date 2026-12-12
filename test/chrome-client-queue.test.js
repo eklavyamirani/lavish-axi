@@ -9688,6 +9688,29 @@ test("a reply that lands while its thread is closed marks the pin unread", async
   );
 });
 
+test("the panel previews a thread reply as plain text, and the thread holds the whole reply", async () => {
+  const html =
+    "<p>It limits the <strong>blast radius</strong>: a &lt;b&gt; bug.</p><ul><li>First</li><li>" +
+    '<a href="https://example.com/a" target="_blank" rel="noopener noreferrer">Second</a></li></ul>';
+  const [comment, reply] = threadChat("Why this order?", "unused");
+  const chrome = await createChromeHarness({
+    sessionData: {
+      ...defaultSessionData,
+      initialChat: [comment, { ...reply, html }, { role: "agent", html, text: "unused", at: reply.at }],
+    },
+  });
+  const [, preview, plain] = chrome.element("chatLog").children.map((bubble) => bubble.innerHTML);
+  assert.match(
+    preview,
+    /<div class="thread-preview">It limits the blast radius: a &lt;b&gt; bug\. First Second<\/div>.*Open thread/,
+  );
+  assert.ok(!preview.includes(html));
+  assert.ok(plain.includes(html), "a reply outside any thread still shows in full");
+
+  chrome.sendFrameMessage({ type: "lavish:openThread", thread_id: "thread-a" });
+  assert.ok(chrome.element("threadLog").innerHTML.includes(html));
+});
+
 test("a comment's receipt has no Working step", async () => {
   const chrome = await createChromeHarness({
     sessionData: { ...defaultSessionData, initialChat: threadChat("Why this order?") },
