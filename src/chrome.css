@@ -1139,7 +1139,7 @@ body.lavish {
   width: auto;
   height: calc(var(--vv-height, 100vh) - var(--bar-h));
   max-height: none;
-  padding: 20px max(16px, calc((100vw - 780px) / 2));
+  padding: 20px 24px;
   border: 0;
   border-radius: 0;
   box-shadow: none;
@@ -1148,6 +1148,9 @@ body.lavish {
   gap: 12px;
   font-size: 15px;
   line-height: 1.6;
+}
+.thread.is-focused .bubble.agent {
+  max-width: 100%;
 }
 .thread.is-focused textarea {
   min-height: 84px;
@@ -1220,17 +1223,32 @@ body.lavish {
   border-bottom: 2px solid var(--accent);
   border-bottom-right-radius: 5px;
 }
-body.thread-resizing {
+body.thread-dragging {
   user-select: none;
   -webkit-user-select: none;
 }
-body.thread-resizing iframe {
+body.thread-dragging iframe {
   pointer-events: none;
 }
+/* The header is also the handle that moves the box. */
 .thread-head {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin: -12px -12px 0;
+  padding: 12px 12px 4px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.thread.is-focused .thread-head {
+  margin: 0;
+  padding: 0 0 4px;
+  cursor: default;
+}
+body.thread-dragging .thread-head {
+  cursor: grabbing;
 }
 .thread-anchor {
   flex: 1 1 auto;

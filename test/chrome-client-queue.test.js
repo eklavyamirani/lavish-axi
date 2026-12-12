@@ -511,6 +511,7 @@ async function createChromeHarness({
       },
     },
     window: {
+      innerHeight: 900,
       clearTimeout: fakeClearTimeout,
       setTimeout: fakeSetTimeout,
       addEventListener(type, handler) {
@@ -9580,7 +9581,7 @@ test("opening a pin shows the thread, marks it read, and a follow-up continues i
   assert.equal(chrome.element("threadPopover").hidden, true, "its pin closes an open thread");
 });
 
-test("Expand gives the thread the whole page, and Escape steps back out of it", async () => {
+test("Focus gives the thread the whole page, and Escape steps back out of it", async () => {
   const chrome = await createChromeHarness({
     sessionData: { ...defaultSessionData, initialChat: threadChat("Why this order?", "Cost comes first") },
   });
@@ -9591,6 +9592,9 @@ test("Expand gives the thread the whole page, and Escape steps back out of it", 
   const input = chrome.element("threadInput");
   input.value = "Half a thought";
   input.dispatch("input");
+  focusButton.click();
+  focusButton.click();
+  assert.equal(focusButton.textContent, "Focus");
 
   focusButton.click();
   assert.equal(popover.classList.contains("is-focused"), true);
@@ -9610,6 +9614,62 @@ test("Expand gives the thread the whole page, and Escape steps back out of it", 
   assert.equal(popover.hidden, true);
   assert.equal(chrome.element("artifact").inert, false, "closing the thread gives the page back");
   assert.equal(chrome.element("panel").inert, false);
+});
+
+test("a thread box is moved by its header, stays inside the frame, and follows its element", async () => {
+  const localStore = new Map();
+  const chrome = await createChromeHarness({
+    localStore,
+    sessionData: { ...defaultSessionData, initialChat: threadChat("Why this order?", "Cost comes first") },
+  });
+  const popover = chrome.element("threadPopover");
+  const bounds = { left: 0, top: 0, right: 1000, bottom: 700, width: 1000, height: 700 };
+  chrome.element("artifact").getBoundingClientRect = () => bounds;
+  Object.defineProperties(popover, {
+    offsetWidth: { value: 440 },
+    offsetHeight: { value: 300 },
+    offsetLeft: { get: () => parseFloat(popover.style.left) },
+    offsetTop: { get: () => parseFloat(popover.style.top) },
+  });
+  const place = () => [popover.style.left, popover.style.top];
+  const anchorAt = (top) =>
+    chrome.sendFrameMessage({
+      type: "lavish:threadAnchor",
+      thread_id: "thread-a",
+      rect: { left: 100, top, right: 300, bottom: top + 40 },
+    });
+  const within = (...matches) => ({
+    dataset: {},
+    closest: (selector) => (matches.includes(selector) ? { dataset: {} } : null),
+  });
+  const drag = (target, dx, dy) => {
+    popover.dispatch("pointerdown", {
+      target,
+      pointerId: 1,
+      button: 0,
+      clientX: 400,
+      clientY: 100,
+      preventDefault() {},
+    });
+    popover.dispatch("pointermove", { target, pointerId: 1, clientX: 400 + dx, clientY: 100 + dy });
+    popover.dispatch("pointerup", { target, pointerId: 1, clientX: 400 + dx, clientY: 100 + dy });
+  };
+  chrome.sendFrameMessage({ type: "lavish:openThread", thread_id: "thread-a" });
+  anchorAt(80);
+  assert.deepEqual(place(), ["312px", "80px"]);
+
+  drag(within(".thread-head", "button"), 50, 50);
+  assert.deepEqual(place(), ["312px", "80px"], "a press on a header button is not a drag");
+
+  drag(within(".thread-head"), 100, 150);
+  assert.deepEqual(place(), ["412px", "230px"]);
+  assert.equal(localStore.has("lavish-axi:thread-size"), false, "moving the box sets no size");
+
+  anchorAt(60);
+  assert.deepEqual(place(), ["412px", "210px"], "it follows its element as the page scrolls");
+
+  drag(within(".thread-head"), 2000, 2000);
+  assert.deepEqual(place(), ["548px", "388px"], "it cannot leave the frame");
 });
 
 test("a reply that lands while its thread is closed marks the pin unread", async () => {

@@ -1819,7 +1819,7 @@ const threadSizeStorageKey = "lavish-axi:thread-size";
 let threadSize = loadThreadSize();
 // Where a dragged box sits from its element, so it stays put under the pointer and follows scrolling.
 let threadOffset = null;
-let threadResize = null;
+let threadDrag = null;
 // The fitted height limit, settled once per conversation change: deriving it on every scroll would
 // resize the box while the artifact moves under it.
 let threadFitHeight = 0;
@@ -1950,7 +1950,7 @@ function setThreadFocused(focused) {
     threadFocused = Boolean(focused);
     threadPopover.classList.toggle("is-focused", threadFocused);
     threadFocusButton.setAttribute("aria-pressed", String(threadFocused));
-    threadFocusButton.textContent = threadFocused ? "Back to page" : "Expand";
+    threadFocusButton.textContent = threadFocused ? "Back to page" : "Focus";
     threadFocusButton.title = threadFocused
       ? "Return to the thread beside its element"
       : "Show this thread on its own, over the whole page";
@@ -2120,13 +2120,19 @@ function refitThread() {
   keepThreadEnd(positionThread);
 }
 
-function startThreadResize(event) {
-  const handle = /** @type {HTMLElement | null} */ (event.target?.closest?.(".thread-edge") || null);
+// An edge or corner resizes the box; the header moves it, except where a press belongs to a button.
+function startThreadDrag(event) {
+  const target = /** @type {HTMLElement | null} */ (event.target);
+  const edge = /** @type {HTMLElement | null} */ (target?.closest?.(".thread-edge") || null);
+  const head = /** @type {HTMLElement | null} */ (
+    (!target?.closest?.("button") && target?.closest?.(".thread-head")) || null
+  );
+  const handle = edge || head;
   if (!handle || event.button || threadFocused) return;
   event.preventDefault();
-  threadResize = {
+  threadDrag = {
     pointerId: event.pointerId,
-    edge: String(handle.dataset.edge || ""),
+    edge: String(edge?.dataset.edge || ""),
     x: event.clientX,
     y: event.clientY,
     left: threadPopover.offsetLeft,
@@ -2138,17 +2144,22 @@ function startThreadResize(event) {
   handle.setPointerCapture?.(event.pointerId);
 }
 
-function moveThreadResize(event) {
-  if (!threadResize || event.pointerId !== threadResize.pointerId) return;
-  const { edge, x, y, left, top, width, height } = threadResize;
+function moveThreadDrag(event) {
+  if (!threadDrag || event.pointerId !== threadDrag.pointerId) return;
+  const { edge, x, y, left, top, width, height } = threadDrag;
   const [dx, dy] = [event.clientX - x, event.clientY - y];
   // A double-click jitters by a pixel or two, and must not pin a size on its way to clearing one.
-  if (!threadResize.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
-  threadResize.moved = true;
+  if (!threadDrag.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
+  threadDrag.moved = true;
   // The artifact frame would otherwise swallow the pointer, and the drag with it.
-  document.body.classList.add("thread-resizing");
+  document.body.classList.add("thread-dragging");
   const area = threadArea();
   const next = { left, top };
+  if (!edge) {
+    // Kept to what is on screen, or the box would lag behind its element when the page scrolls.
+    next.left = Math.max(THREAD_GAP_PX, Math.min(left + dx, area.right - width));
+    next.top = Math.max(THREAD_GAP_PX, Math.min(top + dy, area.bottom - height));
+  }
   // Pulling past the frame's edge keeps growing the box the other way: `positionThread` shifts it
   // back inside, so a box pinned near the right edge can still be widened from its corner.
   if (/[ew]/.test(edge)) {
@@ -2165,12 +2176,12 @@ function moveThreadResize(event) {
   positionThread();
 }
 
-function endThreadResize(event) {
-  if (!threadResize || event.pointerId !== threadResize.pointerId) return;
-  const moved = threadResize.moved;
-  threadResize = null;
-  document.body.classList.remove("thread-resizing");
-  if (moved) saveThreadSize();
+function endThreadDrag(event) {
+  if (!threadDrag || event.pointerId !== threadDrag.pointerId) return;
+  const resized = threadDrag.moved && threadDrag.edge;
+  threadDrag = null;
+  document.body.classList.remove("thread-dragging");
+  if (resized) saveThreadSize();
 }
 
 function fitThreadToConversation(event) {
@@ -2213,10 +2224,10 @@ threadFocusButton.onclick = () => {
 threadLog.addEventListener("scroll", () => {
   if (!threadPopover.hidden) threadAtEnd = threadLog.scrollHeight - threadLog.scrollTop - threadLog.clientHeight < 4;
 });
-threadPopover.addEventListener("pointerdown", startThreadResize);
-threadPopover.addEventListener("pointermove", moveThreadResize);
-threadPopover.addEventListener("pointerup", endThreadResize);
-threadPopover.addEventListener("pointercancel", endThreadResize);
+threadPopover.addEventListener("pointerdown", startThreadDrag);
+threadPopover.addEventListener("pointermove", moveThreadDrag);
+threadPopover.addEventListener("pointerup", endThreadDrag);
+threadPopover.addEventListener("pointercancel", endThreadDrag);
 threadPopover.addEventListener("dblclick", fitThreadToConversation);
 
 function stripInternalPromptFields(prompt) {
