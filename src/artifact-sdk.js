@@ -2560,6 +2560,11 @@ export function createArtifactSdk(
     const attachments = makeAttachmentsController(attachmentsList, { notify, onLayout: positionCard });
     activeAttachments = attachments;
 
+    const EMPTY_COMMENT_NOTICE = "Write your comment first, then send it.";
+    textarea.addEventListener("input", () => {
+      if (attachNotice?.textContent === EMPTY_COMMENT_NOTICE) notify("");
+    });
+
     attachButton.onclick = () => attachInput.click();
     attachInput.addEventListener("change", () => {
       attachments.addFiles(attachInput.files);
@@ -2615,6 +2620,13 @@ export function createArtifactSdk(
       attachments.setQueueBlocked(false);
       const prompt = textarea.value.trim();
       const readyAttachments = attachments.collectReady();
+      // Comment sits beside Cancel, so an empty one is a slip: keep the card and the caret where they
+      // are rather than tearing down the box the reviewer is about to type in.
+      if (comment && !prompt && !readyAttachments.length) {
+        notify(EMPTY_COMMENT_NOTICE);
+        textarea.focus();
+        return false;
+      }
       // Allow an image-only annotation (the element/target still identifies what it
       // refers to), but never queue an empty card.
       if (prompt || readyAttachments.length) {

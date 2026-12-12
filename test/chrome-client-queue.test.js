@@ -9580,6 +9580,38 @@ test("opening a pin shows the thread, marks it read, and a follow-up continues i
   assert.equal(chrome.element("threadPopover").hidden, true, "its pin closes an open thread");
 });
 
+test("Expand gives the thread the whole page, and Escape steps back out of it", async () => {
+  const chrome = await createChromeHarness({
+    sessionData: { ...defaultSessionData, initialChat: threadChat("Why this order?", "Cost comes first") },
+  });
+  const popover = chrome.element("threadPopover");
+  const focusButton = chrome.element("threadFocus");
+  const escape = () => chrome.dispatchDocumentKeydown({ key: "Escape" });
+  chrome.sendFrameMessage({ type: "lavish:openThread", thread_id: "thread-a" });
+  const input = chrome.element("threadInput");
+  input.value = "Half a thought";
+  input.dispatch("input");
+
+  focusButton.click();
+  assert.equal(popover.classList.contains("is-focused"), true);
+  assert.equal(focusButton.textContent, "Back to page");
+  assert.equal(chrome.element("artifact").inert, true, "the page behind it is out of reach");
+  assert.equal(chrome.element("panel").inert, true);
+
+  escape();
+  assert.equal(popover.classList.contains("is-focused"), false);
+  assert.equal(popover.hidden, false, "the first Escape only leaves focus mode");
+  assert.equal(chrome.element("artifact").inert, false);
+  assert.equal(chrome.element("panel").inert, false);
+  assert.equal(input.value, "Half a thought");
+
+  focusButton.click();
+  chrome.element("threadClose").click();
+  assert.equal(popover.hidden, true);
+  assert.equal(chrome.element("artifact").inert, false, "closing the thread gives the page back");
+  assert.equal(chrome.element("panel").inert, false);
+});
+
 test("a reply that lands while its thread is closed marks the pin unread", async () => {
   const chrome = await createChromeHarness({
     sessionData: { ...defaultSessionData, initialChat: threadChat("Why this order?") },

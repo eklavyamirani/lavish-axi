@@ -1469,6 +1469,30 @@ test("Alt+Enter comments and plain Enter still queues", () => {
   }
 });
 
+test("commenting from an empty card keeps it open and says why", () => {
+  for (const press of [
+    (card) => card.querySelector(".lavish-comment").onclick(),
+    (card) =>
+      card
+        .querySelector("textarea")
+        .listeners.find((listener) => listener.type === "keydown")
+        .handler({ key: "Enter", altKey: true, preventDefault() {} }),
+  ]) {
+    const sdk = bootSdk();
+    sdk.click(appendTo(sdk.body, cell("h1", "Plan")));
+    const card = sdk.card();
+    let removed = false;
+    card.remove = () => {
+      removed = true;
+    };
+    press(card);
+
+    assert.equal(sdk.posted.filter((message) => /postComment|queuePrompt/.test(message.type)).length, 0);
+    assert.match(card.querySelector(".lavish-hint").textContent, /Write your comment first/);
+    assert.equal(removed, false);
+  }
+});
+
 test("a comment pin opens its thread and goes away with it", () => {
   const sdk = bootSdk();
   const pins = () =>

@@ -114,6 +114,7 @@ const threadLog = /** @type {HTMLDivElement} */ (document.getElementById("thread
 const threadInput = /** @type {HTMLTextAreaElement} */ (document.getElementById("threadInput"));
 const threadReplyButton = /** @type {HTMLButtonElement} */ (document.getElementById("threadReply"));
 const threadCloseButton = /** @type {HTMLButtonElement} */ (document.getElementById("threadClose"));
+const threadFocusButton = /** @type {HTMLButtonElement} */ (document.getElementById("threadFocus"));
 const chatComposer = /** @type {HTMLDivElement} */ (document.getElementById("chatComposer"));
 const chatInput = /** @type {HTMLTextAreaElement} */ (document.getElementById("chatInput"));
 const chatAttachments = /** @type {HTMLDivElement} */ (document.getElementById("chatAttachments"));
@@ -252,10 +253,11 @@ let nextSendOperationOrder = 0;
 let workingBubble = null;
 let displayedChat = initialChat.slice();
 // The comment thread on screen, and where its element sits in the artifact frame (null when the
-// element is gone or out of view). See "Comment threads" below.
+// element is gone or out of view, undefined until the artifact has said). See "Comment threads" below.
 let openThreadId = "";
-/** @type {{ left: number, top: number, right: number, bottom: number } | null} */
-let threadAnchorRect = null;
+/** @type {{ left: number, top: number, right: number, bottom: number } | null | undefined} */
+let threadAnchorRect;
+let threadFocused = false;
 let postedCommentThreads = '[[],""]';
 let chatRevision = initialChatRevision;
 // Settlement is by per-submission identity, not displayed content: two tabs can queue notes
@@ -725,12 +727,17 @@ function render() {
   renderSheetSummary();
 }
 
+// Nothing behind a thread in focus mode can be reached until the reviewer goes back to the page.
+function applyFrameInert() {
+  frame.inert = ended || terminalSubmission !== null || threadFocused;
+}
+
 function updateSendState() {
   const terminalReserved = terminalSubmission !== null;
   // A terminal send owns the exact review batch, so freeze interactions inside the
   // artifact without disabling annotation mode. Disabling annotation mode closes the
   // SDK card and destroys an unsent draft before delivery has actually succeeded.
-  frame.inert = ended || terminalReserved;
+  applyFrameInert();
   sendButton.disabled = ended || terminalReserved;
   sendAndEndButton.disabled = ended || Boolean(terminalSubmission?.inFlight);
   annotationSwitch.disabled = ended || terminalReserved;
@@ -1512,10 +1519,10 @@ if (sheetMedia && typeof sheetMedia.addEventListener === "function") {
 if (window.visualViewport && typeof window.visualViewport.addEventListener === "function") {
   window.visualViewport.addEventListener("resize", syncVisualViewport);
   window.visualViewport.addEventListener("scroll", syncVisualViewport);
-  window.visualViewport.addEventListener("resize", positionThread);
+  window.visualViewport.addEventListener("resize", refitThread);
 }
 window.addEventListener("resize", syncVisualViewport);
-window.addEventListener("resize", positionThread);
+window.addEventListener("resize", refitThread);
 syncVisualViewport();
 
 // ---- Desktop conversation panel collapse ----
@@ -1802,6 +1809,21 @@ function enqueuePrompt(rawPrompt, /** @type {FeedbackPreparation | null} */ prep
 // POST fails. Threads themselves are never stored here - they are the transcript entries that share
 // an id - and the artifact is told only where to draw pins, never what was said.
 const THREAD_GAP_PX = 12;
+const THREAD_MIN_WIDTH_PX = 280;
+const THREAD_MIN_HEIGHT_PX = 220;
+// How tall a thread may always grow to fit its conversation, even over the element it is about.
+const THREAD_FIT_HEIGHT_PX = 460;
+// A size the reviewer dragged to is their preference for every thread, so it is kept per browser.
+// A side they never dragged stays absent and keeps fitting the conversation.
+const threadSizeStorageKey = "lavish-axi:thread-size";
+let threadSize = loadThreadSize();
+// Where a dragged box sits from its element, so it stays put under the pointer and follows scrolling.
+let threadOffset = null;
+let threadResize = null;
+// The fitted height limit, settled once per conversation change: deriving it on every scroll would
+// resize the box while the artifact moves under it.
+let threadFitHeight = 0;
+let threadAtEnd = true;
 const threadDraftStorageKey = "lavish-axi:thread-drafts:" + key;
 const threadSeenStorageKey = "lavish-axi:threads-seen:" + key;
 const threadDrafts = new Map(jsonEntries(loadJsonState(threadDraftStorageKey, [])));
@@ -1902,11 +1924,15 @@ function saveThreadDraft() {
 function openCommentThread(id, { reveal = false } = {}) {
   if (ended || !commentThreads().has(id)) return;
   openThreadId = id;
-  threadAnchorRect = null;
+  threadAnchorRect = undefined;
+  threadOffset = null;
+  threadFitHeight = 0;
   threadInput.value = String(threadDrafts.get(id) || "");
   // The sheet covers the artifact on a phone, and the thread belongs to the artifact.
   if (isMobileSheet()) setSheetOpen(false);
   renderCommentThreads();
+  // An unchanged log is not rewritten, and hiding the box lost its scroll position.
+  scrollThreadToEnd();
   if (reveal) postToFrame({ type: "lavish:revealElement", selector: threadAnchor(id)?.selector || "" });
   threadInput.focus();
 }
@@ -1914,8 +1940,57 @@ function openCommentThread(id, { reveal = false } = {}) {
 function closeCommentThread() {
   if (!openThreadId) return;
   openThreadId = "";
-  threadAnchorRect = null;
+  threadAnchorRect = undefined;
   renderCommentThreads();
+}
+
+// Focus mode gives the thread the whole page below the bar. It lasts as long as the thread is open.
+function setThreadFocused(focused) {
+  keepThreadEnd(() => {
+    threadFocused = Boolean(focused);
+    threadPopover.classList.toggle("is-focused", threadFocused);
+    threadFocusButton.setAttribute("aria-pressed", String(threadFocused));
+    threadFocusButton.textContent = threadFocused ? "Back to page" : "Expand";
+    threadFocusButton.title = threadFocused
+      ? "Return to the thread beside its element"
+      : "Show this thread on its own, over the whole page";
+    panel.inert = threadFocused;
+    applyFrameInert();
+    positionThread();
+  });
+}
+
+// Changing the box's size moves the end of the conversation; a reader who was there stays there.
+// Whether they were is tracked as they scroll, because a window resize has already reflowed the log
+// by the time anything here runs.
+function keepThreadEnd(change) {
+  const atEnd = threadAtEnd;
+  change();
+  if (atEnd) scrollThreadToEnd();
+}
+
+function scrollThreadToEnd() {
+  threadLog.scrollTop = threadLog.scrollHeight;
+  threadAtEnd = true;
+}
+
+function loadThreadSize() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(threadSizeStorageKey) || "{}");
+    const size = {};
+    for (const side of ["width", "height"]) if (Number.isFinite(stored?.[side])) size[side] = stored[side];
+    return size;
+  } catch {
+    return {};
+  }
+}
+
+function saveThreadSize() {
+  try {
+    localStorage.setItem(threadSizeStorageKey, JSON.stringify(threadSize));
+  } catch {
+    // Storage refused only means the next visit fits the conversation again.
+  }
 }
 
 function renderCommentThreads() {
@@ -1923,6 +1998,7 @@ function renderCommentThreads() {
   const thread = threads.get(openThreadId);
   if (!thread) openThreadId = "";
   threadPopover.hidden = !thread;
+  if (!thread && threadFocused) setThreadFocused(false);
   if (thread) {
     markThreadSeen(thread);
     renderThread(thread);
@@ -1958,7 +2034,8 @@ function renderThread(thread) {
   if (threadLog.dataset.rendered !== html) {
     threadLog.dataset.rendered = html;
     threadLog.innerHTML = html;
-    threadLog.scrollTop = threadLog.scrollHeight;
+    scrollThreadToEnd();
+    threadFitHeight = 0;
   }
   positionThread();
 }
@@ -1978,31 +2055,130 @@ function postCommentThreads(threads, force = false) {
   postToFrame({ type: "lavish:commentThreads", threads: pins, open: openThreadId });
 }
 
-// Beside the element when there is room, else below it, else above it, and always fully on screen.
-// The popover and the frame share one box, so the frame's own coordinates need no translation.
-function positionThread() {
-  if (threadPopover.hidden || typeof frame.getBoundingClientRect !== "function") return;
+// The room the box has inside the frame, less what an on-screen keyboard covers. The popover and the
+// frame share one box, so the frame's own coordinates need no translation.
+function threadArea() {
   const bounds = frame.getBoundingClientRect();
   const viewport = window.visualViewport;
   const visibleBottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
-  const bottomEdge = Math.min(bounds.height, visibleBottom - bounds.top) - THREAD_GAP_PX;
-  const rightEdge = bounds.width - THREAD_GAP_PX;
-  const width = threadPopover.offsetWidth;
-  const height = threadPopover.offsetHeight;
-  const rect = threadAnchorRect;
-  let left = rightEdge - width;
-  let top = THREAD_GAP_PX;
-  if (rect && rect.right + THREAD_GAP_PX + width <= rightEdge) {
-    left = rect.right + THREAD_GAP_PX;
-    top = rect.top;
-  } else if (rect) {
-    left = rect.right - width;
-    const above = rect.top - THREAD_GAP_PX - height;
-    top = rect.bottom + THREAD_GAP_PX;
-    if (top + height > bottomEdge && above >= THREAD_GAP_PX) top = above;
+  const right = bounds.width - THREAD_GAP_PX;
+  const bottom = Math.min(bounds.height, visibleBottom - bounds.top) - THREAD_GAP_PX;
+  return { right, bottom, width: right - THREAD_GAP_PX, height: bottom - THREAD_GAP_PX };
+}
+
+// Beside the element when there is room, else below it, else above it, and always fully on screen.
+// A box the reviewer dragged keeps the place they gave it, measured from the element.
+function positionThread() {
+  if (threadPopover.hidden || typeof frame.getBoundingClientRect !== "function") return;
+  const style = threadPopover.style;
+  if (threadFocused) {
+    for (const property of ["left", "top", "width", "height", "maxHeight"]) style[property] = "";
+    return;
   }
-  threadPopover.style.left = Math.max(THREAD_GAP_PX, Math.min(left, rightEdge - width)) + "px";
-  threadPopover.style.top = Math.max(THREAD_GAP_PX, Math.min(top, bottomEdge - height)) + "px";
+  const area = threadArea();
+  const rect = threadAnchorRect;
+  keepThreadEnd(() => {
+    style.width = threadSize.width ? Math.min(threadSize.width, area.width) + "px" : "";
+    const width = threadPopover.offsetWidth;
+    const beside = Boolean(rect) && rect.right + THREAD_GAP_PX + width <= area.right;
+    if (threadSize.height) {
+      style.height = Math.min(threadSize.height, area.height) + "px";
+      style.maxHeight = "none";
+    } else {
+      if (!threadFitHeight && rect !== undefined) {
+        // Grow only into the room beside, below, or above the element, so a long conversation does
+        // not cover what it is about.
+        const room =
+          rect && !beside ? Math.max(area.bottom - rect.bottom, rect.top - THREAD_GAP_PX) - THREAD_GAP_PX : Infinity;
+        threadFitHeight = Math.max(THREAD_FIT_HEIGHT_PX, room);
+      }
+      style.height = "";
+      style.maxHeight = Math.min(threadFitHeight || THREAD_FIT_HEIGHT_PX, area.height) + "px";
+    }
+    const height = threadPopover.offsetHeight;
+    let left = area.right - width;
+    let top = THREAD_GAP_PX;
+    if (threadOffset) {
+      left = (rect?.left || 0) + threadOffset.left;
+      top = (rect?.top || 0) + threadOffset.top;
+    } else if (beside) {
+      left = rect.right + THREAD_GAP_PX;
+      top = rect.top;
+    } else if (rect) {
+      left = rect.right - width;
+      const above = rect.top - THREAD_GAP_PX - height;
+      top = rect.bottom + THREAD_GAP_PX;
+      if (top + height > area.bottom && above >= THREAD_GAP_PX) top = above;
+    }
+    style.left = Math.max(THREAD_GAP_PX, Math.min(left, area.right - width)) + "px";
+    style.top = Math.max(THREAD_GAP_PX, Math.min(top, area.bottom - height)) + "px";
+  });
+}
+
+function refitThread() {
+  threadFitHeight = 0;
+  keepThreadEnd(positionThread);
+}
+
+function startThreadResize(event) {
+  const handle = /** @type {HTMLElement | null} */ (event.target?.closest?.(".thread-edge") || null);
+  if (!handle || event.button || threadFocused) return;
+  event.preventDefault();
+  threadResize = {
+    pointerId: event.pointerId,
+    edge: String(handle.dataset.edge || ""),
+    x: event.clientX,
+    y: event.clientY,
+    left: threadPopover.offsetLeft,
+    top: threadPopover.offsetTop,
+    width: threadPopover.offsetWidth,
+    height: threadPopover.offsetHeight,
+    moved: false,
+  };
+  handle.setPointerCapture?.(event.pointerId);
+}
+
+function moveThreadResize(event) {
+  if (!threadResize || event.pointerId !== threadResize.pointerId) return;
+  const { edge, x, y, left, top, width, height } = threadResize;
+  const [dx, dy] = [event.clientX - x, event.clientY - y];
+  // A double-click jitters by a pixel or two, and must not pin a size on its way to clearing one.
+  if (!threadResize.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
+  threadResize.moved = true;
+  // The artifact frame would otherwise swallow the pointer, and the drag with it.
+  document.body.classList.add("thread-resizing");
+  const area = threadArea();
+  const next = { left, top };
+  // Pulling past the frame's edge keeps growing the box the other way: `positionThread` shifts it
+  // back inside, so a box pinned near the right edge can still be widened from its corner.
+  if (/[ew]/.test(edge)) {
+    const wanted = width + (edge.includes("e") ? dx : -dx);
+    threadSize.width = Math.round(Math.min(area.width, Math.max(THREAD_MIN_WIDTH_PX, wanted)));
+    if (edge.includes("w")) next.left = left + width - threadSize.width;
+  }
+  if (/[ns]/.test(edge)) {
+    const wanted = height + (edge.includes("s") ? dy : -dy);
+    threadSize.height = Math.round(Math.min(area.height, Math.max(THREAD_MIN_HEIGHT_PX, wanted)));
+    if (edge.includes("n")) next.top = top + height - threadSize.height;
+  }
+  threadOffset = { left: next.left - (threadAnchorRect?.left || 0), top: next.top - (threadAnchorRect?.top || 0) };
+  positionThread();
+}
+
+function endThreadResize(event) {
+  if (!threadResize || event.pointerId !== threadResize.pointerId) return;
+  const moved = threadResize.moved;
+  threadResize = null;
+  document.body.classList.remove("thread-resizing");
+  if (moved) saveThreadSize();
+}
+
+function fitThreadToConversation(event) {
+  if (!event.target?.closest?.(".thread-edge")) return;
+  threadSize = {};
+  threadOffset = null;
+  saveThreadSize();
+  refitThread();
 }
 
 function finiteRect(rect) {
@@ -2030,6 +2206,18 @@ threadInput.addEventListener("keydown", (event) => {
 });
 threadReplyButton.onclick = sendThreadReply;
 threadCloseButton.onclick = closeCommentThread;
+threadFocusButton.onclick = () => {
+  setThreadFocused(!threadFocused);
+  threadInput.focus();
+};
+threadLog.addEventListener("scroll", () => {
+  if (!threadPopover.hidden) threadAtEnd = threadLog.scrollHeight - threadLog.scrollTop - threadLog.clientHeight < 4;
+});
+threadPopover.addEventListener("pointerdown", startThreadResize);
+threadPopover.addEventListener("pointermove", moveThreadResize);
+threadPopover.addEventListener("pointerup", endThreadResize);
+threadPopover.addEventListener("pointercancel", endThreadResize);
+threadPopover.addEventListener("dblclick", fitThreadToConversation);
 
 function stripInternalPromptFields(prompt) {
   if (!prompt || typeof prompt !== "object") return prompt;
@@ -5011,6 +5199,8 @@ document.addEventListener("keydown", (event) => {
       closeWarningsDrawer({ restoreFocus: true });
     } else if (!moreMenu.hidden) {
       closeMenus();
+    } else if (threadFocused) {
+      setThreadFocused(false);
     } else if (openThreadId) {
       closeCommentThread();
     } else if (sheetOpen && isMobileSheet()) {
