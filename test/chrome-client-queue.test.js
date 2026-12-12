@@ -9042,6 +9042,157 @@ test("a sent bubble's receipt follows the entry's seen, working, and done stamps
   assert.match(bubbles[1].innerHTML, /<span class="receipt-step"[^>]*>✅<\/span>/);
 });
 
+// Reply quotes: an agent reply quotes the notes it marked Done. The server stamps both with one time
+// (docs/delivery-acks.md), so the link is read from the transcript and nothing new is stored or sent.
+
+const REPLIED_AT = "2026-12-01T10:05:00.000Z";
+
+function answeredNote(id, text, extra = {}) {
+  return {
+    role: "user",
+    kind: "message",
+    text,
+    at: "2026-12-01T10:00:00.000Z",
+    prompt_id: id,
+    delivered_at: "2026-12-01T10:01:00.000Z",
+    delivered_seq: 1,
+    done_at: REPLIED_AT,
+    ...extra,
+  };
+}
+
+function agentReply(text, at = REPLIED_AT) {
+  return { role: "agent", text, html: "<p>" + text + "</p>", at };
+}
+
+function quotedRows(html) {
+  return [...String(html).matchAll(/<button class="reply-quote"[^>]*data-prompt-id="([^"]*)"/g)].map(
+    (match) => match[1],
+  );
+}
+
+async function chromeWithChat(initialChat, options = {}) {
+  return createChromeHarness({ ...options, sessionData: { ...defaultSessionData, initialChat } });
+}
+
+test("an agent reply quotes the note it answered, escaped, above the reply", async () => {
+  const chrome = await chromeWithChat([
+    answeredNote("n1", "Make <b>this</b> shorter", {
+      kind: "annotation",
+      anchor: { kind: "element", label: "<h2>", excerpt: "Pricing", selector: "main > h2" },
+    }),
+    agentReply("Shortened it"),
+  ]);
+  const [note, reply] = chrome.element("chatLog").children;
+  assert.deepEqual(quotedRows(note.innerHTML), [], "a note is never given a quote");
+  assert.deepEqual(quotedRows(reply.innerHTML), ["n1"]);
+  assert.ok(reply.innerHTML.includes("Make &lt;b&gt;this&lt;/b&gt; shorter"), "the reviewer's words are never parsed");
+  assert.ok(reply.innerHTML.includes("&lt;h2&gt;"), "the quote names what the note was attached to");
+  assert.ok(reply.innerHTML.indexOf("reply-quote") < reply.innerHTML.indexOf("Shortened it"));
+});
+
+test("a reply quotes only the notes it answered", async () => {
+  const chrome = await chromeWithChat([
+    answeredNote("old", "First round", { done_at: "2026-12-01T09:00:00.000Z" }),
+    agentReply("First answer", "2026-12-01T09:00:00.000Z"),
+    answeredNote("n1", "Second round"),
+    { role: "user", kind: "message", text: "Not delivered yet", at: "2026-12-01T10:04:00.000Z", prompt_id: "n2" },
+    agentReply("Second answer"),
+    agentReply("One more thing", "2026-12-01T10:06:00.000Z"),
+  ]);
+  const bubbles = chrome.element("chatLog").children;
+  assert.deepEqual(quotedRows(bubbles[1].innerHTML), ["old"]);
+  assert.deepEqual(quotedRows(bubbles[4].innerHTML), ["n1"]);
+  assert.deepEqual(quotedRows(bubbles[5].innerHTML), [], "a reply that answered nothing new quotes nothing");
+});
+
+test("a reply to a batch quotes three notes and counts the rest", async () => {
+  const notes = ["a", "b", "c", "d", "e"].map((id) => answeredNote(id, "Note " + id));
+  const chrome = await chromeWithChat([...notes, agentReply("All done")]);
+  const reply = chrome.element("chatLog").children[5];
+  assert.deepEqual(quotedRows(reply.innerHTML), ["a", "b", "c"]);
+  assert.ok(reply.innerHTML.includes("2 more notes"));
+
+  const four = await chromeWithChat([...notes.slice(0, 4), agentReply("All done")]);
+  assert.ok(four.element("chatLog").children[4].innerHTML.includes("1 more note<"));
+});
+
+test("a quote is cut short, and a note without words is quoted by what it carried", async () => {
+  const chrome = await chromeWithChat([
+    answeredNote("long", "x".repeat(5000)),
+    answeredNote("image", "", { attachments: [{ id: "img-1" }] }),
+    answeredNote("board", "", {
+      kind: "whiteboard",
+      anchor: { kind: "whiteboard", label: "whiteboard", excerpt: "Diagram 2" },
+    }),
+    agentReply("Done"),
+  ]);
+  const html = chrome.element("chatLog").children[3].innerHTML;
+  assert.ok(!html.includes("x".repeat(500)));
+  assert.ok(html.includes("Image message"));
+  assert.ok(html.includes("Diagram 2"));
+});
+
+test("a live reply gains its quote from the transcript sync that stamps the note", async () => {
+  const note = answeredNote("n1", "Fix the title");
+  delete note.done_at;
+  const chrome = await chromeWithChat([note]);
+  chrome.eventSource().listeners.get("agent-reply")({ data: JSON.stringify(agentReply("Fixed")) });
+  assert.deepEqual(quotedRows(chrome.element("chatLog").children[1].innerHTML), []);
+  chrome.eventSource().listeners.get("chat-sync")({
+    data: JSON.stringify({ chat: [{ ...note, done_at: REPLIED_AT }, agentReply("Fixed")], chat_revision: 5 }),
+  });
+  const bubbles = chrome.element("chatLog").children;
+  assert.equal(bubbles.length, 2);
+  assert.deepEqual(quotedRows(bubbles[1].innerHTML), ["n1"]);
+});
+
+test("clicking a quote shows the note it came from", async () => {
+  const chrome = await chromeWithChat([
+    answeredNote("n1", "First"),
+    answeredNote("n2", "Second"),
+    agentReply("Both done"),
+  ]);
+  const [first, second] = chrome.element("chatLog").children;
+  first.scrolledIntoView = null;
+  second.scrolledIntoView = null;
+  const row = { dataset: { promptId: "n2" } };
+  chrome.element("chatLog").dispatch("click", { target: { closest: (s) => (s === ".reply-quote" ? row : null) } });
+  assert.equal(first.scrolledIntoView, null);
+  assert.equal(second.scrolledIntoView?.block, "center");
+  assert.ok(second.classList.contains("is-quoted"));
+  assert.ok(!first.classList.contains("is-quoted"));
+});
+
+test("the reply quote setting is on by default and remembered for every review in this browser", async () => {
+  const chat = [answeredNote("n1", "First"), agentReply("Done")];
+  const chrome = await chromeWithChat(chat);
+  const setting = chrome.element("quoteReplies");
+  const hidden = () => chrome.element("body").classList.contains("reply-quotes-off");
+  assert.equal(setting["aria-checked"], "true");
+  assert.equal(hidden(), false);
+
+  setting.click();
+  assert.equal(setting["aria-checked"], "false");
+  assert.equal(hidden(), true);
+
+  const reopened = await chromeWithChat(chat, { localStore: chrome.localStore });
+  assert.equal(reopened.element("quoteReplies")["aria-checked"], "false");
+  assert.equal(reopened.element("body").classList.contains("reply-quotes-off"), true);
+
+  setting.click();
+  assert.equal(hidden(), false);
+  assert.equal(chrome.localStore.size, 0, "the default leaves nothing stored");
+});
+
+test("the reply quote setting still works when the browser refuses storage", async () => {
+  const chrome = await chromeWithChat([answeredNote("n1", "First"), agentReply("Done")], { localStorageThrows: true });
+  const setting = chrome.element("quoteReplies");
+  assert.equal(setting["aria-checked"], "true");
+  setting.click();
+  assert.equal(setting["aria-checked"], "false");
+});
+
 test("an unseen bubble's receipt names the live presence and re-renders when it changes", async () => {
   const chrome = await createChromeHarness({
     sessionData: {

@@ -209,9 +209,11 @@ body.lavish {
     left 150ms var(--ease),
     background 150ms var(--ease);
 }
+.menu-switch[aria-checked="true"] .switch-track,
 .annotate-switch[aria-pressed="true"] .switch-track {
   background: var(--accent);
 }
+.menu-switch[aria-checked="true"] .switch-knob,
 .annotate-switch[aria-pressed="true"] .switch-knob {
   left: 16px;
   background: var(--accent-ink);
@@ -688,6 +690,13 @@ body.lavish {
 .menu-item > svg {
   opacity: 0.8;
   flex-shrink: 0;
+}
+.menu-section {
+  margin: 0;
+  padding: 7px 10px 3px;
+}
+.menu-switch {
+  justify-content: space-between;
 }
 .revisions-wrap {
   position: relative;
@@ -1396,6 +1405,61 @@ body.lavish {
   flex-basis: 100%;
   text-align: right;
   font-style: italic;
+}
+/* The notes an agent reply answers, above the reply. Each one goes to its own bubble. */
+.reply-quotes {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 8px;
+}
+.reply-quotes-off .reply-quotes {
+  display: none;
+}
+.reply-quote {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 0;
+  border-left: 2px solid var(--accent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--bg-elevated);
+  color: var(--fg-dim);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+}
+.reply-quote:hover {
+  background: var(--steel-700);
+  color: var(--fg);
+}
+.reply-quote-text {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.reply-quote-more {
+  padding-left: 10px;
+  font-size: 11px;
+  color: var(--fg-faint);
+}
+.bubble.is-quoted {
+  animation: quoted-note 1.6s var(--ease);
+}
+@keyframes quoted-note {
+  0%,
+  40% {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
 }
 .bubble-attachments {
   display: flex;
